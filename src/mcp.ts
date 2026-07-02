@@ -356,6 +356,15 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       dueDate: z.string().optional().describe("ISO date"),
       status: z.string().optional().describe("backlog|todo|in_progress|done"),
       priority: z.string().optional().describe("high|medium|low"),
+      // Plaintext metadata (like status/dueDate) — passes through untouched.
+      // Older Nest servers without the feature just strip it (zod), so this
+      // degrades silently: the task is created as a normal one-off.
+      recurrence: z
+        .enum(["weekly", "biweekly", "monthly", ""])
+        .optional()
+        .describe(
+          'Repeat cadence. Recurring tasks roll forward on completion instead of closing; set "" to stop repeating.'
+        ),
       relatedPerson: z.string().optional().describe("Person _id"),
       relatedEvent: z.string().optional().describe("Event _id"),
       notes: z.string().optional(),
@@ -370,16 +379,30 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       dueDate: z.string().optional(),
       status: z.string().optional().describe("backlog|todo|in_progress|done"),
       priority: z.string().optional(),
+      // See create_task: plaintext metadata, silently ignored by old servers.
+      recurrence: z
+        .enum(["weekly", "biweekly", "monthly", ""])
+        .optional()
+        .describe(
+          'Repeat cadence. Recurring tasks roll forward on completion instead of closing; set "" to stop repeating.'
+        ),
       relatedPerson: z.string().optional(),
       relatedEvent: z.string().optional(),
       notes: z.string().optional(),
     },
-    'Update a task. Keep state current as work happens: set status "in_progress" when the user starts a task and "done" when it\'s finished; adjust priority as things shift. Be conservative marking "done" (confirm if unsure).'
+    'Update a task. Keep state current as work happens: set status "in_progress" when the user starts a task and "done" when it\'s finished; adjust priority as things shift. Be conservative marking "done" (confirm if unsure). Marking a recurring task (recurrence set) "done" rolls it to its next occurrence instead of closing it; set recurrence "" to stop it repeating.'
   );
+  // Recurring tasks: the SERVER owns the roll-forward. Completing a task whose
+  // `recurrence` is set does not close it — the server advances dueDate to the
+  // next occurrence and resets status to "todo", and that updated record is
+  // what this tool returns. To finish a recurring task for good: update_task
+  // with recurrence "" first, then complete. On an old server (no recurrence
+  // support) the field never exists, so complete_task just closes as before.
   server.registerTool(
     "complete_task",
     {
-      description: "Mark a task done (metadata-only).",
+      description:
+        'Mark a task done (metadata-only). A recurring task (recurrence set) is NOT closed: the server rolls its dueDate to the next occurrence and resets status to "todo" — check the returned record and report "done, next occurrence {dueDate}" instead of "closed". To finish a recurring task for good, update_task with recurrence "" first.',
       inputSchema: { id: z.string().describe("The task _id") },
     },
     async (args: { id: string }) => {

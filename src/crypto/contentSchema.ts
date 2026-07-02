@@ -83,6 +83,9 @@ const task: ModelFieldSplit = {
     "dueDate",
     "status",
     "priority",
+    // Repeat cadence ("" | weekly | biweekly | monthly) — pure metadata; the
+    // server reads it to roll a recurring task forward on completion.
+    "recurrence",
     "relatedPerson",
     "relatedEvent",
     "reminderFiredAt",
