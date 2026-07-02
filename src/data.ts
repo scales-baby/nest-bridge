@@ -39,6 +39,37 @@ const READONLY_PATHS: Record<ReadonlyCollection, string> = {
   founder: "/api/founder",
 };
 
+// Digest composition (see DataLayer.digest). The section keys mirror the
+// server's DigestData shape (lib/digest.ts in the Nest app); rows are treated
+// loosely — the bridge only overwrites the known-blanked fields by _id.
+const DIGEST_SECTION_CAP = 15;
+const DIGEST_PEOPLE_SECTIONS = [
+  "overduePeople",
+  "dueTodayPeople",
+  "dueThisWeekPeople",
+  "staleLeads",
+] as const;
+const DIGEST_TASK_SECTIONS = [
+  "overdueTasks",
+  "dueTodayTasks",
+  "upcomingTasks",
+] as const;
+const DIGEST_ALL_SECTIONS = [
+  ...DIGEST_PEOPLE_SECTIONS,
+  ...DIGEST_TASK_SECTIONS,
+  "merchantFollowups",
+] as const;
+
+interface DigestRow {
+  _id: string;
+  [k: string]: unknown;
+}
+interface DigestLike {
+  thin?: boolean;
+  note?: unknown;
+  [k: string]: unknown;
+}
+
 export interface Vault {
   encrypted: boolean;
   dek: Uint8Array | null;
@@ -191,9 +222,138 @@ export class DataLayer {
     return this.decrypt("task", updated);
   }
 
+  // --- DIGEST ----------------------------------------------------------------
+  // For an ENCRYPTED account the server's /api/digest is THIN: the bucketing,
+  // ordering, dates and counts are all correct (they run on cleartext metadata),
+  // but every name/title/note is blanked — the server holds no key. The bridge
+  // therefore rebuilds a RICH digest client-side: keep the server's buckets
+  // (ids, order, counts) and fill the blanked fields from the decrypted
+  // people/tasks/merchants lists it already hydrates. Unencrypted accounts get
+  // the server payload as-is. Either way, sections are capped so a big board
+  // doesn't flood the caller (counts always carry the full totals).
+
   async digest(): Promise<unknown> {
     await this.ensureUnlocked();
-    return this.client.get("/api/digest");
+    const raw = await this.client.get<DigestLike | null>("/api/digest");
+    if (!raw || typeof raw !== "object") return raw;
+    let digest: DigestLike = raw;
+    if (digest.thin === true && this.vault.dek) {
+      digest = await this.rehydrateDigest(digest);
+    }
+    return this.capDigestSections(digest);
+  }
+
+  private sectionRows(digest: DigestLike, key: string): DigestRow[] {
+    const v = digest[key];
+    return Array.isArray(v) ? (v as DigestRow[]) : [];
+  }
+
+  // Fill the thin digest's blanked fields from locally-decrypted records,
+  // matched by _id (which the thin payload keeps). One list fetch per model,
+  // and only for models that actually appear in the digest.
+  private async rehydrateDigest(digest: DigestLike): Promise<DigestLike> {
+    const out: DigestLike = { ...digest };
+
+    const peopleRows = DIGEST_PEOPLE_SECTIONS.flatMap((k) =>
+      this.sectionRows(digest, k)
+    );
+    const taskRows = DIGEST_TASK_SECTIONS.flatMap((k) =>
+      this.sectionRows(digest, k)
+    );
+    const merchantRows = this.sectionRows(digest, "merchantFollowups");
+    // Task rows carry a related-person NAME, so tasks also need the people list.
+    const wantPeople = peopleRows.length > 0 || taskRows.length > 0;
+
+    const none: Record<string, unknown>[] = [];
+    const [people, tasks, merchants] = await Promise.all([
+      wantPeople ? this.list("person") : none,
+      // archived=all: the digest doesn't exclude archived tasks, the default
+      // task list does — fetch everything so every digest id resolves.
+      taskRows.length ? this.list("task", { archived: "all" }) : none,
+      merchantRows.length ? this.list("merchant") : none,
+    ]);
+
+    const byId = (rows: Record<string, unknown>[]) =>
+      new Map(rows.map((r) => [String(r._id), r]));
+    const personById = byId(people);
+    const taskById = byId(tasks);
+    const merchantById = byId(merchants);
+    const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+    for (const key of DIGEST_PEOPLE_SECTIONS) {
+      out[key] = this.sectionRows(digest, key).map((row) => {
+        const full = personById.get(String(row._id));
+        if (!full) return row;
+        return {
+          ...row,
+          name: str(full.name) || row.name,
+          company: str(full.companyName) || row.company,
+          nextAction: str(full.nextAction) || row.nextAction,
+        };
+      });
+    }
+
+    for (const key of DIGEST_TASK_SECTIONS) {
+      out[key] = this.sectionRows(digest, key).map((row) => {
+        const full = taskById.get(String(row._id));
+        if (!full) return row;
+        // The digest's relatedPerson is a NAME; on the task doc it's an id (or
+        // a populated stub whose name is blank). Resolve via decrypted people.
+        const rel = full.relatedPerson as unknown;
+        const relId =
+          typeof rel === "string"
+            ? rel
+            : rel && typeof rel === "object"
+              ? String((rel as Record<string, unknown>)._id ?? "")
+              : "";
+        const relName = relId ? str(personById.get(relId)?.name) : "";
+        return {
+          ...row,
+          title: str(full.title) || row.title,
+          notes: str(full.notes) || row.notes,
+          relatedPerson: relName || row.relatedPerson,
+        };
+      });
+    }
+
+    out.merchantFollowups = merchantRows.map((row) => {
+      const full = merchantById.get(String(row._id));
+      if (!full) return row;
+      return {
+        ...row,
+        name: str(full.name) || row.name,
+        city: str(full.city) || row.city,
+        qrShippingContact: str(full.qrShippingContact) || row.qrShippingContact,
+      };
+    });
+
+    out.thin = false;
+    out.note =
+      "Names/titles decrypted locally by the bridge (the server returned a thin digest).";
+    return out;
+  }
+
+  // Cap each list section so a large board doesn't flood the MCP caller.
+  // counts.* always carry the full totals; a note says what was trimmed.
+  private capDigestSections(digest: DigestLike): DigestLike {
+    const out: DigestLike = { ...digest };
+    const trimmed: string[] = [];
+    for (const key of DIGEST_ALL_SECTIONS) {
+      const rows = this.sectionRows(digest, key);
+      if (rows.length > DIGEST_SECTION_CAP) {
+        out[key] = rows.slice(0, DIGEST_SECTION_CAP);
+        trimmed.push(`${key} +${rows.length - DIGEST_SECTION_CAP} more`);
+      }
+    }
+    if (trimmed.length) {
+      out.note = [
+        typeof out.note === "string" ? out.note : "",
+        `Lists capped at ${DIGEST_SECTION_CAP}/section (${trimmed.join(", ")}); counts carry the full totals.`,
+      ]
+        .filter(Boolean)
+        .join(" ");
+    }
+    return out;
   }
 
   // --- READ-ONLY SURVEYS (cleartext pass-through) --------------------------

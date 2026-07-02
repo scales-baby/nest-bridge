@@ -272,6 +272,7 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       linkedin: z.string().optional(),
       twitter: z.string().optional(),
       telegram: z.string().optional(),
+      email: z.string().optional().describe("Email address"),
       notes: z.string().optional(),
       tags: z.array(z.string()).optional(),
     },
@@ -291,6 +292,7 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       linkedin: z.string().optional(),
       twitter: z.string().optional(),
       telegram: z.string().optional(),
+      email: z.string().optional().describe("Email address"),
       notes: z.string().optional(),
       tags: z.array(z.string()).optional(),
     },
@@ -334,7 +336,11 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
   );
 
   // ---- TASKS --------------------------------------------------------------
-  registerList("list_tasks", "task", "List tasks. Filter by status or dueWithin.");
+  registerList(
+    "list_tasks",
+    "task",
+    "List tasks. Filter by status or dueWithin. Use to review the board before suggesting priorities."
+  );
   registerGet("get_task", "task", "Get one task by id, with notes.");
   registerSearch(
     "search_tasks",
@@ -348,7 +354,7 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
     {
       title: z.string().describe("Task title"),
       dueDate: z.string().optional().describe("ISO date"),
-      status: z.string().optional().describe("open|done"),
+      status: z.string().optional().describe("backlog|todo|in_progress|done"),
       priority: z.string().optional().describe("high|medium|low"),
       relatedPerson: z.string().optional().describe("Person _id"),
       relatedEvent: z.string().optional().describe("Event _id"),
@@ -362,13 +368,13 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
     {
       title: z.string().optional(),
       dueDate: z.string().optional(),
-      status: z.string().optional(),
+      status: z.string().optional().describe("backlog|todo|in_progress|done"),
       priority: z.string().optional(),
       relatedPerson: z.string().optional(),
       relatedEvent: z.string().optional(),
       notes: z.string().optional(),
     },
-    "Update a task."
+    'Update a task. Keep state current as work happens: set status "in_progress" when the user starts a task and "done" when it\'s finished; adjust priority as things shift. Be conservative marking "done" (confirm if unsure).'
   );
   server.registerTool(
     "complete_task",
@@ -640,7 +646,7 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
     "get_digest",
     {
       description:
-        "Get the actionable digest (overdue/today/this-week follow-ups + open tasks)." +
+        "Get the actionable digest: overdue + due-today + upcoming tasks and people follow-ups, with counts. CALL THIS whenever the user asks what's next, what to work on, or to plan their day/week — the task board is the source of truth; answer from it, not from conversation memory." +
         encNote,
       inputSchema: {},
     },
