@@ -86,6 +86,10 @@ const task: ModelFieldSplit = {
     // Repeat cadence ("" | weekly | biweekly | monthly) — pure metadata; the
     // server reads it to roll a recurring task forward on completion.
     "recurrence",
+    // Manual kanban position within a status column — a bare number, no
+    // content. Stays cleartext so the server can assign the append-default on
+    // create and bulk-rebalance a column without holding a key.
+    "sortOrder",
     "relatedPerson",
     "relatedEvent",
     "reminderFiredAt",

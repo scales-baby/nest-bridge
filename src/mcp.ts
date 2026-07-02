@@ -339,7 +339,7 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
   registerList(
     "list_tasks",
     "task",
-    "List tasks. Filter by status or dueWithin. Use to review the board before suggesting priorities."
+    "List tasks. Filter by status or dueWithin. Use to review the board before suggesting priorities. Each task carries sortOrder - the user's manual board position within its status column (ascending)."
   );
   registerGet("get_task", "task", "Get one task by id, with notes.");
   registerSearch(
@@ -365,11 +365,20 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
         .describe(
           'Repeat cadence. Recurring tasks roll forward on completion instead of closing; set "" to stop repeating.'
         ),
+      // Plaintext metadata like status/dueDate. The user drags cards into a
+      // manual order on the Nest board; the server keeps that order. Old
+      // servers without the feature strip it silently (zod).
+      sortOrder: z
+        .number()
+        .optional()
+        .describe(
+          "Manual board position within the status column (ascending). Omit to append at the bottom."
+        ),
       relatedPerson: z.string().optional().describe("Person _id"),
       relatedEvent: z.string().optional().describe("Event _id"),
       notes: z.string().optional(),
     },
-    "Create a task."
+    "Create a task. Tasks keep the user's manual board order; omit sortOrder to append at the bottom of the status column."
   );
   registerUpdate(
     "update_task",
@@ -385,6 +394,13 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
         .optional()
         .describe(
           'Repeat cadence. Recurring tasks roll forward on completion instead of closing; set "" to stop repeating.'
+        ),
+      // See create_task: plaintext metadata; the user's manual board order.
+      sortOrder: z
+        .number()
+        .optional()
+        .describe(
+          "Manual board position within the status column (ascending). Leave unset to keep the user's placement."
         ),
       relatedPerson: z.string().optional(),
       relatedEvent: z.string().optional(),
