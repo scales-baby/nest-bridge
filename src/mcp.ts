@@ -88,7 +88,7 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
   const { McpServer } = await loadSdk();
   const server: McpServer = new McpServer({
     name: "nest-bridge",
-    version: "1.0.4",
+    version: "1.0.6",
   });
 
   // Descriptions are registered ONCE at startup, before the background unlock
