@@ -1,6 +1,6 @@
 {
   "name": "@scales-baby/nest-bridge",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "description": "Local MCP bridge for Nest. Read and write your end-to-end-encrypted Nest data through your own AI; the encryption key is derived locally from your password and never leaves your machine.",
   "license": "MIT",
   "author": "SCALES (https://nest.scales.baby)",
@@ -26,7 +26,7 @@
   ],
   "type": "commonjs",
   "bin": {
-    "nest-bridge": "./dist/index.js"
+    "nest-bridge": "dist/index.js"
   },
   "main": "./dist/index.js",
   "files": [
@@ -41,7 +41,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node ./dist/index.js",
-    "test": "node test/crypto-roundtrip.mjs",
+    "test": "node test/crypto-roundtrip.mjs && node test/dedup.test.mjs",
     "pack:mcpb": "bash scripts/pack-mcpb.sh"
   },
   "dependencies": {

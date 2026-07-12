@@ -12,6 +12,7 @@
 import { z } from "zod";
 
 import { DataLayer } from "./data";
+import { findPossibleDuplicates, normalizeText } from "./dedup";
 import { NestApiError } from "./nestClient";
 import type { CrmModel } from "./crypto";
 
@@ -75,20 +76,51 @@ function errResult(e: unknown) {
 }
 
 // Simple client-side fuzzy filter for search tools (the REST API has no text
-// search on encrypted content — we decrypt locally then match).
+// search on encrypted content — we decrypt locally then match). Two passes:
+// plain substring on any field, then an all-words fallback (every query token
+// present SOMEWHERE across the searched fields, any order) so multi-word
+// queries like "ambassador applications" still hit
+// "Review ambassador applications, decide accept / trial / pass".
 function matches(row: Record<string, unknown>, q: string, keys: string[]): boolean {
-  const needle = q.toLowerCase();
-  return keys.some((k) => {
-    const v = row[k];
-    return typeof v === "string" && v.toLowerCase().includes(needle);
-  });
+  const needle = q.toLowerCase().trim();
+  if (!needle) return false;
+  const hay = keys
+    .map((k) => (typeof row[k] === "string" ? (row[k] as string) : ""))
+    .join(" ")
+    .toLowerCase();
+  if (hay.includes(needle)) return true;
+  const hayNorm = normalizeText(hay);
+  const tokens = normalizeText(needle).split(" ").filter(Boolean);
+  return tokens.length > 0 && tokens.every((t) => hayNorm.includes(t));
 }
+
+// ---- duplicate guard on create_* --------------------------------------------
+// See src/dedup.ts for the why + the scoring. Each create_* tool declares
+// which field carries the record's identity ("title"/"name") and which
+// existing records count as live candidates; the guard soft-blocks a likely
+// duplicate with a structured result unless the caller passes
+// allowDuplicate: true.
+const DEDUP_SCAN_CAP = 500;
+
+interface DedupSpec {
+  field: "title" | "name";
+  noun: string; // "task", "person", ...
+  searchTool: string;
+  updateTool: string;
+  // Which existing records to compare against (e.g. only OPEN tasks).
+  isCandidate?: (row: Record<string, unknown>) => boolean;
+}
+
+const openTask = (row: Record<string, unknown>): boolean => {
+  const s = typeof row.status === "string" ? row.status : "";
+  return s !== "done" && s !== "archived" && row.archived !== true;
+};
 
 export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
   const { McpServer } = await loadSdk();
   const server: McpServer = new McpServer({
     name: "nest-bridge",
-    version: "1.0.6",
+    version: "1.1.0",
   });
 
   // Descriptions are registered ONCE at startup, before the background unlock
@@ -197,19 +229,66 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
     name: string,
     model: CrmModel,
     shape: Record<string, z.ZodTypeAny>,
-    desc: string
+    desc: string,
+    dedup?: DedupSpec
   ) {
+    // Every create tool leads with the search-first rule so an agent reading
+    // only this description still does the right thing.
+    const lead = dedup
+      ? `SEARCH FIRST (${dedup.searchTool}) — prefer updating an existing ${dedup.noun} (${dedup.updateTool}) over creating a near-duplicate. This tool soft-blocks likely duplicates (returns reason "possible_duplicate" with the matches instead of creating) unless allowDuplicate: true. `
+      : "";
+    const inputSchema: Record<string, z.ZodTypeAny> = dedup
+      ? {
+          ...shape,
+          allowDuplicate: z
+            .boolean()
+            .optional()
+            .describe(
+              "Bypass the duplicate guard. Pass true ONLY after a blocked attempt, once you've reviewed possibleDuplicates and confirmed this record is genuinely new (default false)."
+            ),
+        }
+      : shape;
     server.registerTool(
       name,
-      { description: desc + encNote, inputSchema: shape },
+      { description: lead + desc + encNote, inputSchema },
       async (args: Record<string, unknown>) => {
         try {
           await ensureWritable();
+          const { allowDuplicate, ...fields } = args;
           const clean = Object.fromEntries(
-            Object.entries(args).filter(([, v]) => v !== undefined)
+            Object.entries(fields).filter(([, v]) => v !== undefined)
           );
+          if (dedup && allowDuplicate !== true) {
+            const incoming = clean[dedup.field];
+            if (typeof incoming === "string" && incoming.trim()) {
+              let candidates: Record<string, unknown>[] = [];
+              try {
+                candidates = await ctx.data.list(model, {
+                  limit: DEDUP_SCAN_CAP,
+                });
+              } catch {
+                // Fail OPEN: a broken read must never block a create.
+              }
+              if (dedup.isCandidate) {
+                candidates = candidates.filter(dedup.isCandidate);
+              }
+              const dups = findPossibleDuplicates(
+                incoming,
+                candidates,
+                dedup.field
+              );
+              if (dups.length > 0) {
+                return jsonResult({
+                  created: false,
+                  reason: "possible_duplicate",
+                  possibleDuplicates: dups,
+                  hint: `A similar ${dedup.noun} already exists — do NOT create a duplicate. Prefer ${dedup.updateTool} on the closest match above (inspect with ${dedup.searchTool} if unsure). Only if this is genuinely NEW, retry with allowDuplicate: true.`,
+                });
+              }
+            }
+          }
           const created = await ctx.data.create(model, clean);
-          return jsonResult(created);
+          return jsonResult({ created: true, record: created });
         } catch (e) {
           return errResult(e);
         }
@@ -276,7 +355,13 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       notes: z.string().optional(),
       tags: z.array(z.string()).optional(),
     },
-    "Create a person."
+    "Create a person.",
+    {
+      field: "name",
+      noun: "person",
+      searchTool: "search_people",
+      updateTool: "update_person",
+    }
   );
   registerUpdate(
     "update_person",
@@ -319,7 +404,13 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       notes: z.string().optional(),
       tags: z.array(z.string()).optional(),
     },
-    "Create a company."
+    "Create a company.",
+    {
+      field: "name",
+      noun: "company",
+      searchTool: "search_companies",
+      updateTool: "update_company",
+    }
   );
   registerUpdate(
     "update_company",
@@ -378,7 +469,14 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       relatedEvent: z.string().optional().describe("Event _id"),
       notes: z.string().optional(),
     },
-    "Create a task. Tasks keep the user's manual board order; omit sortOrder to append at the bottom of the status column."
+    "Create a task. An existing open task often already covers the work — update that one instead. Tasks keep the user's manual board order; omit sortOrder to append at the bottom of the status column.",
+    {
+      field: "title",
+      noun: "task",
+      searchTool: "search_tasks / list_tasks",
+      updateTool: "update_task",
+      isCandidate: openTask, // only OPEN tasks count as duplicates
+    }
   );
   registerUpdate(
     "update_task",
@@ -455,7 +553,13 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       researchNotes: z.string().optional(),
       tags: z.array(z.string()).optional(),
     },
-    "Create an event."
+    "Create an event.",
+    {
+      field: "title",
+      noun: "event",
+      searchTool: "search_events",
+      updateTool: "update_event",
+    }
   );
   registerUpdate(
     "update_event",
@@ -547,7 +651,13 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       city: z.string().describe("City"),
       ...merchantBase,
     },
-    "Create a merchant."
+    "Create a merchant.",
+    {
+      field: "name",
+      noun: "merchant",
+      searchTool: "search_merchants",
+      updateTool: "update_merchant",
+    }
   );
   registerUpdate(
     "update_merchant",
@@ -601,7 +711,13 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       city: z.string().describe("City"),
       ...routeBase,
     },
-    "Create a route."
+    "Create a route.",
+    {
+      field: "name",
+      noun: "route",
+      searchTool: "search_routes",
+      updateTool: "update_route",
+    }
   );
   registerUpdate(
     "update_route",
