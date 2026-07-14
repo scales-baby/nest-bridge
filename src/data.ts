@@ -53,6 +53,10 @@ const DIGEST_TASK_SECTIONS = [
   "overdueTasks",
   "dueTodayTasks",
   "upcomingTasks",
+  // Actionable tasks with no due date (todo/in_progress + high-priority backlog).
+  // Server blanks titles on a thin digest like every other task bucket, so it
+  // must be rehydrated + capped here too, else undated titles arrive blank.
+  "undatedTasks",
 ] as const;
 const DIGEST_ALL_SECTIONS = [
   ...DIGEST_PEOPLE_SECTIONS,
