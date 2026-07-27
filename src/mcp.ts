@@ -22,8 +22,25 @@ import type { CrmModel } from "./crypto";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type McpServer = any;
 
+// Server-level instructions: handed to the client at the initialize handshake,
+// so ANY connected AI inherits "Nest is the source of truth" with no per-agent
+// memory file. Kept tight and imperative; no em-dashes.
+const NEST_INSTRUCTIONS =
+  "Nest is the source of truth for this user's work, not your conversation memory. " +
+  "On any question about what to do next, what to work on, planning the day or week, " +
+  "or what is on their plate, call get_digest FIRST and answer from it. " +
+  "Keep task state live: set update_task status to in_progress when you start a task " +
+  "and done when it is finished. " +
+  "Log new to-dos with create_task, which soft-blocks duplicates, so search or update " +
+  "an existing task first; never keep a separate task list in your own memory. " +
+  "The whole plate, tasks plus people follow-ups, is anchored in Nest; treat it as " +
+  "canonical and keep it current.";
+
 async function loadSdk(): Promise<{
-  McpServer: new (info: { name: string; version: string }) => McpServer;
+  McpServer: new (
+    info: { name: string; version: string },
+    options?: { instructions?: string }
+  ) => McpServer;
   StdioServerTransport: new () => unknown;
 }> {
   const mcp = await import("@modelcontextprotocol/sdk/server/mcp.js");
@@ -118,10 +135,13 @@ const openTask = (row: Record<string, unknown>): boolean => {
 
 export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
   const { McpServer } = await loadSdk();
-  const server: McpServer = new McpServer({
-    name: "nest-bridge",
-    version: "1.1.0",
-  });
+  const server: McpServer = new McpServer(
+    {
+      name: "nest-bridge",
+      version: "1.1.1",
+    },
+    { instructions: NEST_INSTRUCTIONS }
+  );
 
   // Descriptions are registered ONCE at startup, before the background unlock
   // finishes — so this note can't depend on the (not-yet-known) unlock state.
