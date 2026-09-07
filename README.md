@@ -11,6 +11,14 @@ your AI  <--stdio MCP-->  nest-bridge (your machine)  <--HTTPS-->  nest.scales.b
                           |  holds the key in memory  |
 ```
 
+## Review grouped changes (1.2.0)
+
+`propose_changes` prepares up to 20 people/task creates or updates for an encrypted account with full read/write scopes. Content is encrypted locally before the proposal is sent. It does not change CRM records: open [Your changes](https://nest.scales.baby/changes/) to inspect the before/after values, apply the batch, or dismiss it. Applied batches can be undone while their records have no newer edits. Existing direct-write tools remain available.
+
+The updated desktop connector is downloadable from Nest. Version 1.2.0 has not yet been published to the npm registry; older `npx` installations can use the JSON proposal import in Your changes, or install this source checkout with `npm install`, `npm run build`, and `npm install -g .`.
+
+Proposal updates decrypt strictly and refuse corrupt envelopes. Staging includes the last-read timestamp; the reviewed server snapshot is checked again when applying. Approval and undo are browser-session-only and happen atomically on the server.
+
 ## Security model
 
 - Your **API key** and your **encryption password** stay on your machine. You supply them at runtime as environment variables (or, for the Claude Desktop connector, into your OS keychain).

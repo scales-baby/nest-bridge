@@ -34,7 +34,8 @@ const NEST_INSTRUCTIONS =
   "Log new to-dos with create_task, which soft-blocks duplicates, so search or update " +
   "an existing task first; never keep a separate task list in your own memory. " +
   "The whole plate, tasks plus people follow-ups, is anchored in Nest; treat it as " +
-  "canonical and keep it current.";
+  "canonical and keep it current. For grouped people/task edits, use propose_changes " +
+  "to let the user review the exact batch in Nest before it changes records. Never claim a proposal is applied.";
 
 async function loadSdk(): Promise<{
   McpServer: new (
@@ -138,7 +139,7 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
   const server: McpServer = new McpServer(
     {
       name: "nest-bridge",
-      version: "1.1.1",
+      version: "1.2.0",
     },
     { instructions: NEST_INSTRUCTIONS }
   );
@@ -162,6 +163,14 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
       throw new Error("This API key is read-only (no write scope).");
     }
   }
+
+  server.registerTool('propose_changes', {
+    description: 'Prepare a private, encrypted preview of 1–20 people/task creates or updates. Does not modify records. The user reviews and applies the batch in Nest, with undo available if records have no newer edits. Requires an encrypted account and full people/task read/write scopes.',
+    inputSchema: {changes:z.array(z.object({model:z.enum(['person','task']),kind:z.enum(['create','update']),id:z.string().optional(),data:z.record(z.string(),z.unknown())})).min(1).max(20)},
+  }, async (args: {changes: Parameters<DataLayer['proposeChanges']>[0]}) => {
+    try { await ensureWritable(); return jsonResult(await ctx.data.proposeChanges(args.changes)); }
+    catch (e) { return errResult(e); }
+  });
 
   // ---- generic registrars -------------------------------------------------
 

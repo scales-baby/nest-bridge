@@ -10,6 +10,7 @@
 // When the account is UNENCRYPTED (no DEK), everything is a pass-through — the
 // server stores/returns plaintext exactly as the web app does.
 
+import { randomUUID } from "node:crypto";
 import { NestClient } from "./nestClient";
 import {
   buildWritePayload,
@@ -144,6 +145,28 @@ export class DataLayer {
       // A single corrupt blob shouldn't blank the whole call — return as-is.
       return row;
     }
+  }
+
+  // Stage encrypted proposals only. Applying/undoing requires the browser session.
+  async proposeChanges(changes: {model: 'person'|'task'; kind: 'create'|'update'; id?: string; data: Record<string,unknown>}[]) {
+    await this.ensureUnlocked();
+    if (!this.vault.encrypted || !this.vault.dek) throw new Error('Enable Nest encryption before using private AI review.');
+    if (!changes.length || changes.length > 20) throw new Error('Propose 1 to 20 changes.');
+    const prepared = [];
+    for (const change of changes) {
+      let current: Record<string,unknown> = {};
+      if (change.kind === 'update') {
+        if (!/^[a-f\d]{24}$/i.test(change.id || '')) throw new Error('Updates need a record id.');
+        const raw = await this.client.get<StoredRecord>(`${this.path(change.model)}/${change.id}`);
+        if (!raw?.enc) throw new Error('Read an encrypted record before proposing an update.');
+        // Strict decryption: a corrupt record must never be replaced with blanks.
+        current = await hydrateRecord(change.model, this.vault.dek, raw);
+      }
+      const data = await buildWritePayload(change.model, this.vault, {...current,...change.data}, change.data);
+      prepared.push({model:change.model,kind:change.kind,...(change.kind === 'update' ? {id:change.id,expectedUpdatedAt:current.updatedAt}:{}),data});
+    }
+    const batch = await this.client.post<{_id:string;status:string}>('/api/changes', {requestId:randomUUID(),changes:prepared});
+    return {id:batch._id,status:batch.status,reviewUrl:'https://nest.scales.baby/changes/',message:'Proposal saved. Nothing has been applied. Review and apply in Nest.'};
   }
 
   // --- WRITES --------------------------------------------------------------
