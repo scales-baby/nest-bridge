@@ -34,8 +34,8 @@ const NEST_INSTRUCTIONS =
   "Log new to-dos with create_task, which soft-blocks duplicates, so search or update " +
   "an existing task first; never keep a separate task list in your own memory. " +
   "The whole plate, tasks plus people follow-ups, is anchored in Nest; treat it as " +
-  "canonical and keep it current. For grouped people/task edits, use propose_changes " +
-  "to let the user review the exact batch in Nest before it changes records. Never claim a proposal is applied.";
+  "canonical and keep it current. Use the normal create/update tools for authorized work. " +
+  "Use propose_changes only when the user asks for a preview or a reviewable batch. Never claim a proposal is applied.";
 
 async function loadSdk(): Promise<{
   McpServer: new (
@@ -139,7 +139,7 @@ export async function buildServer(ctx: BridgeContext): Promise<McpServer> {
   const server: McpServer = new McpServer(
     {
       name: "nest-bridge",
-      version: "1.2.0",
+      version: "1.2.1",
     },
     { instructions: NEST_INSTRUCTIONS }
   );
